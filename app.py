@@ -7277,7 +7277,7 @@ def format_one_boss(cache, query):
 # =========================================================
 #
 # Fixed schedules (maintenance does NOT move these):
-# - Kaira: 01:00 / 05:00 / 09:00 / 13:00 / 17:00 / 21:00
+# - Kaira: 01:00 / 05:00 / 09:00 / 13:00 / 21:00
 # - Nahma: Fri / Sun 22:00
 #
 # Maintenance-based schedules (move when a genuinely NEW maintenance notice is confirmed):
@@ -7299,7 +7299,7 @@ OUTLAND_MATCH_WINDOWS = (((11, 0), (13, 30)), ((20, 0), (23, 30)))
 OUTLAND_ALERT_TIMES = ((11, 0), (20, 0))
 
 AGRO_RESPAWN_HOURS = 12  # legacy persisted data compatibility; no longer used for scheduling
-KAIRA_FIXED_HOURS = (1, 5, 9, 13, 17, 21)
+KAIRA_FIXED_HOURS = (1, 5, 9, 13, 21)
 
 def next_agro_from_latest_maintenance(latest_maintenance_end, now_kst):
     # Kept for older callers, but maintenance no longer controls Agro.
@@ -7307,7 +7307,7 @@ def next_agro_from_latest_maintenance(latest_maintenance_end, now_kst):
 
 
 DEFAULT_BOSS_RULES = {
-    "kairaHours": [1, 5, 9, 13, 17, 21],
+    "kairaHours": list(KAIRA_FIXED_HOURS),
     "nahmaWeekdays": [4, 6],     # Fri / Sun
     "nahmaHour": 22,
     "nahmaMinute": 30,
@@ -7316,8 +7316,6 @@ DEFAULT_BOSS_RULES = {
     "abyssMinute": 15,
     "agroIntervalHours": 12,
     # Weekly timetable additions from the supplied table.
-    "sigongWeekdays": [0, 3, 5],       # Mon / Thu / Sat
-    "sigongTimes": [(20, 0), (23, 0)],
     "gyunyeolWeekdays": [1, 3],        # Tue / Thu
     "gyunyeolTimes": [(22, 0)],
     "atiWeekdays": [2, 5],             # Wed / Sat
@@ -8053,7 +8051,6 @@ def _schedule_key(name):
         "카이라": "kaira", "감시자 카이라": "kaira",
         "나흐마": "nahma", "수호신장 나흐마": "nahma",
         "어비스": "abyss", "어비스보스": "abyss", "어비스 보스": "abyss",
-        "시공": "sigong", "시공쟁탈전": "sigong",
         "균영": "gyunyeol", "균열": "gyunyeol", "균열지대": "gyunyeol",
         "아티": "ati", "아티쟁": "ati",
         "아웃랜드": "outland", "아웃랜드 경기": "outland", "아웃랜드경기": "outland",
@@ -8153,7 +8150,6 @@ def _clear_schedule_delivery_keys(name, room=""):
         "kaira": "감시자 카이라",
         "nahma": "수호신장 나흐마",
         "abyss": "어비스 보스",
-        "sigong": "시공쟁탈전",
         "gyunyeol": "균열지대",
         "ati": "아티쟁",
         "outland": "아웃랜드",
@@ -8234,7 +8230,7 @@ def _set_schedule_alert_leads(name, leads, room=""):
 
 
 def _manual_alert_lead_command(name, value_text, room="", room_label=""):
-    # Supports: !아그로 25분전 / !시공 25분전 10분전 / !아그로 알림 25 10
+    # Supports: !아그로 25분전 / !균열 25분전 10분전 / !아그로 알림 25 10
     nums = [int(x) for x in re.findall(r"(?<!\d)(\d{1,3})(?!\d)", str(value_text or ""))]
     nums = [x for x in nums if 1 <= x <= 180]
     if not nums:
@@ -8305,7 +8301,7 @@ def _apply_manual_schedule_overrides():
         BOSS_RULES["nahmaHour"] = int(nahma["hour"])
         BOSS_RULES["nahmaMinute"] = int(nahma["minute"])
 
-    # IMPORTANT: Abyss/Sigong/Rift/Artifact/Field Boss are fixed published clocks.
+    # IMPORTANT: Abyss/Rift/Artifact/Field Boss are fixed published clocks.
     # Older bot versions incorrectly wrote maintenance-shifted values into these
     # buckets.  Ignore those legacy rows unless they were explicitly written by
     # a user on the new policy (manual=True).  This automatically repairs stale
@@ -8316,7 +8312,6 @@ def _apply_manual_schedule_overrides():
         BOSS_RULES["abyssMinute"] = int(abyss["minute"])
 
     for key, rule_key in (
-        ("sigong", "sigongTimes"),
         ("gyunyeol", "gyunyeolTimes"),
         ("ati", "atiTimes"),
         ("fieldboss", "fieldBossTimes"),
@@ -8502,11 +8497,6 @@ def _set_manual_schedule(name, hour, minute):
         data["nahma"] = {"hour": hour, "minute": minute}
     elif key in ("어비스", "어비스보스"):
         data["abyss"] = {"hour": hour, "minute": minute, "manual": True, "manualUpdatedAt": now.isoformat()}
-    elif key == "시공":
-        # Existing timetable is a 3-hour pair: 20:00 / 23:00.
-        base = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        second = base + timedelta(hours=3)
-        data["sigong"] = {"times": [[hour, minute], [second.hour, second.minute]], "manual": True, "manualUpdatedAt": now.isoformat()}
     elif key in ("균영", "균열", "균열지대"):
         data["gyunyeol"] = {"times": [[hour, minute]], "manual": True, "manualUpdatedAt": now.isoformat()}
     elif key in ("아티", "아티쟁"):
@@ -9057,7 +9047,7 @@ async def refresh_boss_rules(force=False):
       corrections can still be saved.
     - Agro is fixed at 09:00/21:00 and does not use a maintenance anchor.
     - Maintenance may suppress alerts while active, but it never shifts any
-      fixed Agro/Sigong/Rift/Artifact/Abyss/Field-Boss clock times.
+      fixed Agro/Rift/Artifact/Abyss/Field-Boss clock times.
     """
     now_ts = time.time()
     if not force and now_ts - float(_boss_rule_refresh.get("ts") or 0) < 300:
@@ -9090,8 +9080,8 @@ def _kaira_times():
             if isinstance(item, (list, tuple)) and len(item) >= 2:
                 out.append((int(item[0]), int(item[1])))
         if out:
-            return sorted(out)
-    return [(int(h), 0) for h in BOSS_RULES["kairaHours"]]
+            return sorted(clock for clock in out if clock != (17, 0))
+    return [(int(h), 0) for h in BOSS_RULES["kairaHours"] if int(h) != 17]
 
 def _next_daily_times(times, now=None):
     now = now or datetime.now(KST)
@@ -9106,8 +9096,11 @@ def _next_daily_times(times, now=None):
 
 def format_kaira_schedule():
     lines = ["🐲 감시자 카이라", ""]
-    for hour, minute in _kaira_times():
+    times = _kaira_times()
+    for hour, minute in times:
         lines.append(f"⏰ {hour:02d}:{minute:02d}")
+    if not times:
+        lines.append("등록된 출현 일정이 없습니다.")
     return "\n".join(lines)
 
 def format_nahma_schedule():
@@ -9150,7 +9143,7 @@ async def format_all_core_bosses():
 
     now = datetime.now(KST)
     agro = next_agro_from_anchor(None, now)
-    kaira = _next_daily_times(_kaira_times(), now)
+    kaira_times = _kaira_times()
     nahma = _next_weekly(
         BOSS_RULES["nahmaWeekdays"],
         BOSS_RULES["nahmaHour"],
@@ -9166,10 +9159,11 @@ async def format_all_core_bosses():
 
     rows = [
         ("정령왕 아그로", agro),
-        ("감시자 카이라", kaira),
         ("수호신장 나흐마", nahma),
         ("어비스 보스", abyss),
     ]
+    if kaira_times:
+        rows.insert(1, ("감시자 카이라", _next_daily_times(kaira_times, now)))
     rows.sort(key=lambda x: x[1])
 
     lines = ["🐲 필드보스", ""]
@@ -9196,7 +9190,6 @@ def format_outland_schedule():
 def _format_weekly_content(command_name):
     weekday_names = ["월", "화", "수", "목", "금", "토", "일"]
     configs = {
-        "시공": ("⚔️ 시공쟁탈전", BOSS_RULES["sigongWeekdays"], BOSS_RULES["sigongTimes"]),
         "균열": ("🟠 균열지대", BOSS_RULES["gyunyeolWeekdays"], BOSS_RULES["gyunyeolTimes"]),
         "아티": ("🟣 아티쟁", BOSS_RULES["atiWeekdays"], BOSS_RULES["atiTimes"]),
         "필드보스": ("🐲 필드보스", BOSS_RULES["fieldBossWeekdays"], BOSS_RULES["fieldBossTimes"]),
@@ -9209,16 +9202,16 @@ def _format_weekly_content(command_name):
 
 def _schedule_alert_targets(now):
     """All boss/content schedules that receive 30-minute and 10-minute alerts."""
+    kaira_times = _kaira_times()
     targets = [
         ("boss", "정령왕 아그로", None),
-        ("boss", "감시자 카이라", _next_daily_times(_kaira_times(), now)),
+        ("boss", "감시자 카이라", _next_daily_times(kaira_times, now) if kaira_times else None),
         ("boss", "수호신장 나흐마", _next_weekly(
             BOSS_RULES["nahmaWeekdays"], BOSS_RULES["nahmaHour"], BOSS_RULES["nahmaMinute"], now
         )),
         ("boss", "어비스 보스", _next_weekly(
             BOSS_RULES["abyssWeekdays"], BOSS_RULES["abyssHour"], BOSS_RULES["abyssMinute"], now
         )),
-        ("content", "시공쟁탈전", _next_weekly_multi(BOSS_RULES["sigongWeekdays"], BOSS_RULES["sigongTimes"], now)),
         ("content", "균열지대", _next_weekly_multi(BOSS_RULES["gyunyeolWeekdays"], BOSS_RULES["gyunyeolTimes"], now)),
         ("content", "아티쟁", _next_weekly_multi(BOSS_RULES["atiWeekdays"], BOSS_RULES["atiTimes"], now)),
         ("content", "아웃랜드", _next_daily_times(OUTLAND_ALERT_TIMES, now)),
@@ -9239,7 +9232,7 @@ async def _manual_schedule_command(name, clock_text):
 
     # Maintenance-based schedules must bind to the currently confirmed
     # maintenance source before a manual correction is stored.
-    if name in ("아그로", "어비스", "어비스보스", "시공", "균영", "균열", "균열지대", "아티", "아티쟁", "필드보스"):
+    if name in ("아그로", "어비스", "어비스보스", "균영", "균열", "균열지대", "아티", "아티쟁", "필드보스"):
         try:
             await latest_maintenance_anchor()
         except Exception:
@@ -9257,8 +9250,6 @@ async def _manual_schedule_command(name, clock_text):
         return "✅ 나흐마 시간 수정 완료\n\n" + format_nahma_schedule()
     if name in ("어비스", "어비스보스"):
         return "✅ 어비스 시간 수정 완료\n\n" + format_abyss_schedule()
-    if name == "시공":
-        return "✅ 시공 시간 수정 완료\n\n" + _format_weekly_content("시공")
     if name in ("균영", "균열", "균열지대"):
         return "✅ 균열지대 시간 수정 완료\n\n" + _format_weekly_content("균열")
     if name in ("아티", "아티쟁"):
@@ -9287,8 +9278,8 @@ async def field_boss_lookup(query=None):
     if q in ("아그로", "정령왕아그로", "집행자아그로"):
         return await format_agro_schedule()
 
-    if q in ("시공", "시공쟁탈전"):
-        return _format_weekly_content("시공")
+    if q in ("시공", "시공쟁탈전", "시공쟁탄전"):
+        return "시공쟁탈전 일정과 알림은 삭제됐습니다."
     if q in ("균영", "균열", "균열지대"):
         return _format_weekly_content("균열")
     if q in ("아티", "아티쟁"):
@@ -9681,7 +9672,7 @@ async def board_lookup(command: str):
 # =========================================================
 # Tablet PWA launcher
 # =========================================================
-PWA_APP_VERSION = "V23 FIXED AGRO OUTLAND"
+PWA_APP_VERSION = "V25 KAIRA SCHEDULE FIX"
 PWA_HOME_HTML = r"""<!doctype html>
 <html lang="ko">
 <head>
@@ -9825,7 +9816,6 @@ h1{font-size:24px;margin:0}.sub{font-size:13px;color:var(--muted);margin-top:4px
             <label class="checkchip"><input data-schedule="kaira" type="checkbox" checked>카이라</label>
             <label class="checkchip"><input data-schedule="nahma" type="checkbox" checked>나흐마</label>
             <label class="checkchip"><input data-schedule="abyss" type="checkbox" checked>어비스</label>
-            <label class="checkchip"><input data-schedule="sigong" type="checkbox" checked>시공</label>
             <label class="checkchip"><input data-schedule="gyunyeol" type="checkbox" checked>균열</label>
             <label class="checkchip"><input data-schedule="ati" type="checkbox" checked>아티</label>
             <label class="checkchip"><input data-schedule="outland" type="checkbox" checked>아웃랜드</label>
@@ -9852,7 +9842,6 @@ h1{font-size:24px;margin:0}.sub{font-size:13px;color:var(--muted);margin-top:4px
             <label class="checkchip"><input data-favboss="kaira" type="checkbox">카이라</label>
             <label class="checkchip"><input data-favboss="nahma" type="checkbox">나흐마</label>
             <label class="checkchip"><input data-favboss="abyss" type="checkbox">어비스</label>
-            <label class="checkchip"><input data-favboss="sigong" type="checkbox">시공</label>
             <label class="checkchip"><input data-favboss="gyunyeol" type="checkbox">균열</label>
             <label class="checkchip"><input data-favboss="ati" type="checkbox">아티</label>
             <label class="checkchip"><input data-favboss="outland" type="checkbox">아웃랜드</label>
@@ -9867,7 +9856,6 @@ h1{font-size:24px;margin:0}.sub{font-size:13px;color:var(--muted);margin-top:4px
           <button class="btn" data-cmd="카이라">카이라</button>
           <button class="btn" data-cmd="나흐마">나흐마</button>
           <button class="btn" data-cmd="어비스">어비스</button>
-          <button class="btn" data-cmd="시공">시공</button>
           <button class="btn" data-cmd="균열">균열</button>
           <button class="btn" data-cmd="아티">아티</button>
           <button class="btn" data-cmd="아웃랜드">아웃랜드</button>
@@ -9931,7 +9919,6 @@ const BOSS_META={
   kaira:{name:'감시자 카이라',short:'카이라',cmd:'카이라'},
   nahma:{name:'수호신장 나흐마',short:'나흐마',cmd:'나흐마'},
   abyss:{name:'어비스 보스',short:'어비스',cmd:'어비스'},
-  sigong:{name:'시공쟁탈전',short:'시공',cmd:'시공'},
   gyunyeol:{name:'균열지대',short:'균열',cmd:'균열'},
   ati:{name:'아티쟁',short:'아티',cmd:'아티'},
   outland:{name:'아웃랜드',short:'아웃랜드',cmd:'아웃랜드'},
@@ -10359,7 +10346,7 @@ self.addEventListener('notificationclick',event=>{
 
 @app.get("/api/app/version")
 async def pwa_app_version():
-    return {"ok": True, "version": PWA_APP_VERSION, "build": "2026-10-28-fixed-agro-outland"}
+    return {"ok": True, "version": PWA_APP_VERSION, "build": "2026-11-25-kaira-schedule-fix"}
 
 
 @app.get("/manifest.webmanifest")
@@ -10394,7 +10381,7 @@ async def root():
 async def api_status():
     return {
         "ok": True,
-        "service": "AION2 Server v23 FullServerFix + Tablet PWA",
+        "service": "AION2 Server v25 Kaira Schedule Fix + Tablet PWA",
         "server": "전 서버 캐릭터 검색 / 지켈 필드보스",
         "character": "Own DB + NotMeter refresh",
         "fieldBoss": "NotMeter public cache",
@@ -10793,7 +10780,7 @@ h2{{margin:0 0 12px}}p{{color:#d1d5db;line-height:1.6}}a{{color:#93c5fd}}
 # server schedule.  Room-specific corrections never mutate it.
 # =========================================================
 
-YUNBOT_SNAPSHOT_VERSION = "v8-room-schedule-2026-10-28-agro-outland"
+YUNBOT_SNAPSHOT_VERSION = "v8-room-schedule-2026-11-25-kaira-fix"
 
 
 def _yunbot_v8_occurrence(dt):
@@ -10948,15 +10935,6 @@ async def openchat_schedule_snapshot(room: str = "YUNBOT", room_alias: str = "�
         _yunbot_v8_weekly_occurrences(
             BOSS_RULES.get("abyssWeekdays") or [],
             [(BOSS_RULES.get("abyssHour", 0), BOSS_RULES.get("abyssMinute", 0))],
-            now,
-        ),
-    ))
-
-    schedules.append(_yunbot_v8_pack_schedule(
-        "sigong", "시공쟁탈전", "content",
-        _yunbot_v8_weekly_occurrences(
-            BOSS_RULES.get("sigongWeekdays") or [],
-            BOSS_RULES.get("sigongTimes") or [],
             now,
         ),
     ))
@@ -11132,7 +11110,7 @@ async def openchat_alerts(room: str = "", room_alias: str = ""):
                 test_target = now + timedelta(minutes=30)
                 items.append({
                     "type": "content",
-                    "content": "시공쟁탈전 (30분 테스트)",
+                    "content": "콘텐츠 (30분 테스트)",
                     "time": test_target.strftime("%H:%M"),
                     "alertMinutes": 30,
                     "remainingMinutes": 30,
@@ -11142,7 +11120,7 @@ async def openchat_alerts(room: str = "", room_alias: str = ""):
                 test_target = now + timedelta(minutes=10)
                 items.append({
                     "type": "content",
-                    "content": "시공쟁탈전 (10분 테스트)",
+                    "content": "콘텐츠 (10분 테스트)",
                     "time": test_target.strftime("%H:%M"),
                     "alertMinutes": 10,
                     "remainingMinutes": 10,
@@ -11642,7 +11620,6 @@ PWA_SCHEDULE_NAMES = {
     "kaira": "감시자 카이라",
     "nahma": "수호신장 나흐마",
     "abyss": "어비스 보스",
-    "sigong": "시공쟁탈전",
     "gyunyeol": "균열지대",
     "ati": "아티쟁",
     "outland": "아웃랜드",
@@ -11775,7 +11752,7 @@ def _pwa_push_payload(item):
         return {
             "title": f"🐲 {name} {lead}분 전",
             "body": f"{when} 예정{late_note} · AION2 TOOL에서 확인하세요.",
-            "url": "/?cmd=" + quote(({"agro":"아그로","kaira":"카이라","nahma":"나흐마","abyss":"어비스","sigong":"시공","gyunyeol":"균열","ati":"아티","outland":"아웃랜드","fieldboss":"필보"}.get(_schedule_key(name)) or "필보"), safe=""),
+            "url": "/?cmd=" + quote(({"agro":"아그로","kaira":"카이라","nahma":"나흐마","abyss":"어비스","gyunyeol":"균열","ati":"아티","outland":"아웃랜드","fieldboss":"필보"}.get(_schedule_key(name)) or "필보"), safe=""),
             "tag": "schedule-" + key,
         }
     return {
@@ -13382,6 +13359,9 @@ async def openchat(msg: str = "", room: str = "", room_alias: str = ""):
     if not body:
         return PlainTextResponse("!윤이 / !랭킹 윤이지켈 / !필보 / !인원 / !공지 / !CM", media_type="text/plain; charset=utf-8")
 
+    if re.fullmatch(r"(?:시공|시공\s*쟁[탈탄]전)(?:\s+.+)?", body):
+        return PlainTextResponse("시공쟁탈전 일정과 알림은 삭제됐습니다.", media_type="text/plain; charset=utf-8")
+
     # 봇 전용 명령은 반드시 여기서 끝난다. 캐릭터 검색으로 fall-through 금지.
     if body in ("설명", "도움", "명령어", "사용법"):
         return PlainTextResponse(
@@ -13389,7 +13369,7 @@ async def openchat(msg: str = "", room: str = "", room_alias: str = ""):
             "⚔️ 캐릭터\n!윤이\n!윤이지켈 / !지켈윤이\n!윤이 지켈\n\n"
             "🏆 랭킹\n!랭킹 윤이지켈\n\n"
             "🐲 필드보스\n!필보 / !아그로 / !카이라 / !나흐마 / !어비스 / !필드보스\n"
-            "⚔️ 콘텐츠\n!시공 / !균열 / !아티\n\n"
+            "⚔️ 콘텐츠\n!균열 / !아티 / !아웃랜드\n\n"
             "📢 소식\n!공지 / !CM / !업데이트\n\n"
             "👥 파티편성\n!무스펠 / !성역3 / !성역4 / !비탄\n\n"
             "👥 기타\n!인원\n!비교\n!앱\n\n"
@@ -13397,8 +13377,8 @@ async def openchat(msg: str = "", room: str = "", room_alias: str = ""):
             "!방이름 / !봇상태 / !알림진단 / !알림큐 / !알림테스트 / !알림기본\n"
             "!알림30테스트 / !알림10테스트 / !콘텐츠30테스트 / !콘텐츠10테스트 / !아그로변경테스트\n"
             "기본: 모든 일정 30분 전 + 10분 전\n"
-            "시간 수정: !아그로 06:00 / !시공 20:00\n"
-            "알림 수정: !아그로 25분전 / !시공 25분전 10분전",
+            "시간 수정: !카이라 01:00 / !균열 22:00\n"
+            "알림 수정: !아그로 25분전 / !균열 25분전 10분전",
             media_type="text/plain; charset=utf-8",
         )
 
@@ -13428,7 +13408,7 @@ async def openchat(msg: str = "", room: str = "", room_alias: str = ""):
 
     if body == "알림기본":
         _set_openchat_alert_enabled(True, room)
-        for _name in ("아그로", "카이라", "나흐마", "어비스", "시공", "균열", "아티", "필드보스"):
+        for _name in ("아그로", "카이라", "나흐마", "어비스", "균열", "아티", "필드보스"):
             _set_schedule_alert_leads(_name, [30, 10], room)
         return PlainTextResponse(
             f"✅ [{display_room or '현재 방'}] 알림 기본값 적용\n모든 일정: 30분 전 + 10분 전\n점검 아그로 변경: 자동",
@@ -13571,18 +13551,18 @@ async def openchat(msg: str = "", room: str = "", room_alias: str = ""):
         return PlainTextResponse(result, media_type="text/plain; charset=utf-8")
 
     # Boss/content alert lead correction:
-    # !아그로 25분전 / !시공 25분전 10분전 / !아그로 알림 25 10
+    # !아그로 25분전 / !균열 25분전 10분전 / !아그로 알림 25 10
     m_alert_lead = re.fullmatch(
-        r"(아그로|카이라|나흐마|어비스|어비스보스|시공|균영|균열|균열지대|아티|아티쟁|아웃랜드|필보|필드보스)\s+(?:(?:알림)\s+)?((?:\d{1,3}\s*(?:분전|분\s*전)?)(?:\s+\d{1,3}\s*(?:분전|분\s*전)?)*?)",
+        r"(아그로|카이라|나흐마|어비스|어비스보스|균영|균열|균열지대|아티|아티쟁|아웃랜드|필보|필드보스)\s+(?:(?:알림)\s+)?((?:\d{1,3}\s*(?:분전|분\s*전)?)(?:\s+\d{1,3}\s*(?:분전|분\s*전)?)*?)",
         body,
     )
     if m_alert_lead and ("분" in body or "알림" in body):
         result = _manual_alert_lead_command(m_alert_lead.group(1), m_alert_lead.group(2), room, display_room)
         return PlainTextResponse(result, media_type="text/plain; charset=utf-8")
 
-    # Boss/content schedule correction: !카이라 02:00 / !시공 21:00 / !아그로 06:00
+    # Boss/content schedule correction: !카이라 02:00 / !균열 22:00
     m_schedule = re.fullmatch(
-        r"(아그로|카이라|나흐마|어비스|어비스보스|시공|균영|균열|균열지대|아티|아티쟁|필보|필드보스)\s+(.+)",
+        r"(아그로|카이라|나흐마|어비스|어비스보스|균영|균열|균열지대|아티|아티쟁|필보|필드보스)\s+(.+)",
         body,
     )
     if m_schedule:
@@ -13595,7 +13575,7 @@ async def openchat(msg: str = "", room: str = "", room_alias: str = ""):
             result = "⚠️ 시간 수정 실패"
         return PlainTextResponse(result, media_type="text/plain; charset=utf-8")
 
-    if body in ("시공", "시공쟁탈전", "균영", "균열", "균열지대", "아티", "아티쟁", "아웃랜드", "아웃랜드경기", "필드보스"):
+    if body in ("균영", "균열", "균열지대", "아티", "아티쟁", "아웃랜드", "아웃랜드경기", "필드보스"):
         try:
             result = await asyncio.wait_for(field_boss_lookup(body), timeout=8.0)
         except Exception:
