@@ -12469,6 +12469,77 @@ async def _refresh_card_profile_image_only(nickname: str, server_name: str, seed
     return await resolve_current_image(info.get("profileImage"))
 
 
+def _card_preview_matches(info, nickname, server_name):
+    info = info or {}
+    if str(info.get("name") or "").strip().casefold() != nickname.casefold():
+        return False
+    expected_server_id = SERVER_ID_MAP[server_name]
+    try:
+        server_id = int(info.get("serverId") or 0)
+    except (TypeError, ValueError):
+        return False
+    if server_id:
+        return server_id == expected_server_id
+    return str(info.get("server") or "").strip() == server_name
+
+
+def _card_preview_positive_power(value):
+    try:
+        return max(0, int(str(value or 0).replace(",", "")))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _card_preview_recent_power(db_info, nickname, server_name):
+    # Only the exact, recently refreshed official basic row can bridge an
+    # upstream timeout. Never promote compare/full-profile snapshots here.
+    if not _card_preview_matches(db_info, nickname, server_name):
+        return 0
+    if db_info.get("source") != "plaync-official":
+        return 0
+    try:
+        updated_at = datetime.fromisoformat(str(db_info.get("updatedAt") or ""))
+        if updated_at.tzinfo is None:
+            updated_at = updated_at.replace(tzinfo=KST)
+        age = (datetime.now(KST) - updated_at).total_seconds()
+    except (TypeError, ValueError):
+        return 0
+    return _card_preview_positive_power(db_info.get("combatPower")) if 0 <= age <= 60 else 0
+
+
+async def _refresh_card_preview_power(nickname, server_name, seed_info):
+    """Read only the exact character's live power, without changing stored data."""
+    if not _card_preview_matches(seed_info, nickname, server_name):
+        return 0, False
+    sid = SERVER_ID_MAP[server_name]
+    cid = unquote(str(seed_info.get("characterId") or "").strip())
+    if not cid:
+        return 0, False
+    try:
+        detail = await asyncio.wait_for(
+            _official_get_json_live(
+                OFFICIAL_CHARACTER_INFO_API,
+                params={"lang": "ko", "characterId": cid, "serverId": sid},
+            ),
+            timeout=1.9,
+        )
+        profile = detail.get("profile") or {}
+        official_name = _strip_html(profile.get("characterName") or profile.get("name") or "")
+        official_cid = unquote(str(profile.get("characterId") or "").strip())
+        official_sid = int(profile.get("serverId") or 0)
+        if (
+            (official_name and official_name.casefold() != nickname.casefold())
+            or (official_cid and official_cid != cid)
+            or (official_sid and official_sid != sid)
+        ):
+            return 0, True
+        if official_name:
+            return _card_preview_positive_power(profile.get("combatPower") or detail.get("combatPower")), False
+    except Exception:
+        pass
+    return 0, False
+
+
 async def character_card_data_fast(nickname: str, server_name: str):
     """Fast OG-card snapshot with basic-info repair for identity-only first hits."""
     nickname = str(nickname or "").strip()
@@ -12477,6 +12548,7 @@ async def character_card_data_fast(nickname: str, server_name: str):
         return None
 
     info = None
+    basic_row = None
     stones = []
     saved_compare = None
     saved_profile = None
@@ -12485,6 +12557,7 @@ async def character_card_data_fast(nickname: str, server_name: str):
         rows = await character_db_get(nickname, server_name)
         if rows:
             info = dict(rows[0])
+            basic_row = dict(info)
     except Exception:
         info = None
 
@@ -12536,28 +12609,37 @@ async def character_card_data_fast(nickname: str, server_name: str):
     # Critical fix: an existing DB row is NOT automatically considered complete.
     # Identity-only rows have CP=0/job blank. Refresh those before rendering.
     needs_basic_refresh = not info or _card_info_incomplete(info)
+    preview_power = 0
+    preview_identity_mismatch = False
     if needs_basic_refresh:
+        previous_power = _card_preview_positive_power((info or {}).get("combatPower"))
         try:
             info = await asyncio.wait_for(
                 _refresh_card_basic_info(nickname, server_name, info), timeout=2.75
             )
+            if not previous_power and _card_preview_matches(info, nickname, server_name):
+                preview_power = _card_preview_positive_power(info.get("combatPower"))
         except Exception:
             pass
 
-    # Preview portrait freshness is independent of CP/job. A user can change only
-    # character customization, leaving every other field unchanged. For a complete
-    # DB row, refresh ONLY profileImage. In the incomplete-row path above, the same
-    # live official detail call already refreshed the image, so do not add a second
-    # network request or alter any other field.
+    # Leave the portrait path and its timeout unchanged. Check the preview
+    # power concurrently so a slow official API cannot add a second serial wait.
     if info and not needs_basic_refresh:
-        try:
-            latest_image = await asyncio.wait_for(
-                _refresh_card_profile_image_only(nickname, server_name, info), timeout=1.9
-            )
-            if latest_image:
-                info["profileImage"] = latest_image
-        except Exception:
-            pass
+        identity_seed = info
+        if _card_preview_matches(basic_row, nickname, server_name) and basic_row.get("characterId"):
+            identity_seed = basic_row
+        latest_image, power_result = await asyncio.gather(
+            asyncio.wait_for(_refresh_card_profile_image_only(nickname, server_name, info), timeout=1.9),
+            _refresh_card_preview_power(nickname, server_name, identity_seed),
+            return_exceptions=True,
+        )
+        if isinstance(latest_image, str) and latest_image:
+            info["profileImage"] = latest_image
+        if isinstance(power_result, tuple):
+            preview_power, preview_identity_mismatch = power_result
+
+    if not preview_power and not preview_identity_mismatch:
+        preview_power = _card_preview_recent_power(basic_row, nickname, server_name)
 
     if not info:
         info = {
@@ -12580,7 +12662,7 @@ async def character_card_data_fast(nickname: str, server_name: str):
     except Exception:
         info["combatPower"] = 0
     info.setdefault("profileImage", "")
-    return {"info": info, "stones": stones}
+    return {"info": info, "stones": stones, "previewName": nickname, "previewCombatPower": preview_power}
 
 
 @app.get("/api/card-basic")
@@ -12661,13 +12743,15 @@ async def character_card(nickname: str, server_name: str):
 
     info = data["info"]
     stones = data["stones"]
-    cp_short = round(info["combatPower"] / 1000) if info["combatPower"] else 0
+    preview_name = data["previewName"]
+    preview_power = data["previewCombatPower"]
+    power_text = f"전투력 {round(preview_power / 1000)}" if preview_power else "전투력 확인 중"
 
     profile_image = escape(info.get("profileImage") or "")
-    title = escape(f"{info['name']} · {info['server']} · {info['job']}")
-    desc = escape(f"전투력 {cp_short} · AION2 캐릭터 정보")
+    title = escape(f"{preview_name} · {info['server']} · {info['job']}")
+    desc = escape(f"{power_text} · AION2 캐릭터 정보")
     detail_url = (
-        "/detail?name=" + quote(str(info.get("name") or nickname), safe="")
+        "/detail?name=" + quote(preview_name, safe="")
         + "&server=" + quote(str(info.get("server") or server_name), safe="")
     )
 
@@ -12718,9 +12802,9 @@ body{{margin:0;background:#0c1018;color:#f5f7fb;font-family:-apple-system,BlinkM
   <div class="hero">
     <img id="profileImage" class="avatar" src="{profile_image}" alt="">
     <div>
-      <div id="characterName" class="name">{escape(info['name'])}</div>
+      <div id="characterName" class="name">{escape(preview_name)}</div>
       <div class="meta"><span id="serverText">{escape(info['server'])}</span> · <span id="jobText">{escape(info['job'])}</span></div>
-      <div id="combatPowerText" class="cp">전투력 {cp_short}</div>
+      <div id="combatPowerText" class="cp">{power_text}</div>
       <div class="badge">AION2 CHARACTER</div>
     </div>
   </div>
