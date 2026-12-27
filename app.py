@@ -7309,19 +7309,24 @@ def next_agro_from_latest_maintenance(latest_maintenance_end, now_kst):
 DEFAULT_BOSS_RULES = {
     "kairaHours": list(KAIRA_FIXED_HOURS),
     "nahmaWeekdays": [4, 6],     # Fri / Sun
-    "nahmaHour": 22,
-    "nahmaMinute": 30,
-    "abyssWeekdays": [2, 5],     # Wed / Sat
-    "abyssHour": 22,
-    "abyssMinute": 15,
+    "nahmaHour": 21,
+    "nahmaMinute": 40,
     "agroIntervalHours": 12,
     # Weekly timetable additions from the supplied table.
     "gyunyeolWeekdays": [1, 3],        # Tue / Thu
     "gyunyeolTimes": [(22, 0)],
     "atiWeekdays": [2, 5],             # Wed / Sat
-    "atiTimes": [(21, 50)],
-    "fieldBossWeekdays": [2, 5],       # Wed / Sat
-    "fieldBossTimes": [(22, 15)],
+    "atiTimes": [(21, 40)],
+}
+
+# Both legacy keys represented the discontinued Wed/Sat Abyss field boss.
+RETIRED_ABYSS_ALERT_KEYS = frozenset(("abyss", "fieldboss"))
+ZIKEL_MATCHING_BASELINE = {
+    "effectiveDate": "2026-12-23",
+    "revisionAt": "2026-12-23T12:45:05.445+09:00",
+    "sourceId": "50204153",
+    "ati": [21, 40],
+    "nahma": [21, 40],
 }
 
 # 9/30 maintenance onward: Zikel belongs to official group 2.
@@ -8230,6 +8235,8 @@ def _set_schedule_alert_leads(name, leads, room=""):
 
 
 def _manual_alert_lead_command(name, value_text, room="", room_label=""):
+    if _schedule_key(name) in RETIRED_ABYSS_ALERT_KEYS:
+        return "어비스 필드보스 자동 알림은 종료됐습니다."
     # Supports: !아그로 25분전 / !균열 25분전 10분전 / !아그로 알림 25 10
     nums = [int(x) for x in re.findall(r"(?<!\d)(\d{1,3})(?!\d)", str(value_text or ""))]
     nums = [x for x in nums if 1 <= x <= 180]
@@ -8277,7 +8284,7 @@ def _next_weekly_multi(weekdays, times, now=None):
     return targets[0] if targets else None
 
 
-def _apply_manual_schedule_overrides():
+def _apply_manual_schedule_overrides(now=None):
     data = _load_boss_schedule_overrides()
 
     # The official 9/30 timetable supersedes old saved corrections for only the
@@ -8294,39 +8301,14 @@ def _apply_manual_schedule_overrides():
     if isinstance(kaira.get("hours"), list) and kaira["hours"]:
         BOSS_RULES["kairaHours"] = sorted(set(int(x) % 24 for x in kaira["hours"]))
 
-    # Nahma is a fixed weekly schedule but existing explicit/manual corrections
-    # have always been stored directly and remain compatible.
-    nahma = data.get("nahma") or {}
-    if "hour" in nahma and "minute" in nahma:
-        BOSS_RULES["nahmaHour"] = int(nahma["hour"])
-        BOSS_RULES["nahmaMinute"] = int(nahma["minute"])
+    _apply_zikel_matching_rules(data, now or datetime.now(KST))
 
-    # IMPORTANT: Abyss/Rift/Artifact/Field Boss are fixed published clocks.
-    # Older bot versions incorrectly wrote maintenance-shifted values into these
-    # buckets.  Ignore those legacy rows unless they were explicitly written by
-    # a user on the new policy (manual=True).  This automatically repairs stale
-    # 20:30/23:30-style values after a deploy without deleting the state file.
-    abyss = data.get("abyss") or {}
-    if abyss.get("manual") is True and "hour" in abyss and "minute" in abyss:
-        BOSS_RULES["abyssHour"] = int(abyss["hour"])
-        BOSS_RULES["abyssMinute"] = int(abyss["minute"])
-
-    for key, rule_key in (
-        ("gyunyeol", "gyunyeolTimes"),
-        ("ati", "atiTimes"),
-        ("fieldboss", "fieldBossTimes"),
-    ):
-        row = data.get(key) or {}
-        if row.get("manual") is not True:
-            continue
-        times = row.get("times")
-        if isinstance(times, list) and times:
-            parsed = []
-            for item in times:
-                if isinstance(item, (list, tuple)) and len(item) >= 2:
-                    parsed.append((int(item[0]), int(item[1])))
-            if parsed:
-                BOSS_RULES[rule_key] = parsed
+    row = data.get("gyunyeol") or {}
+    if row.get("manual") is True and isinstance(row.get("times"), list):
+        parsed = [(int(item[0]), int(item[1])) for item in row["times"]
+                  if isinstance(item, (list, tuple)) and len(item) >= 2]
+        if parsed:
+            BOSS_RULES["gyunyeolTimes"] = parsed
 
     return data
 
@@ -8494,15 +8476,11 @@ def _set_manual_schedule(name, hour, minute):
             data["kaira"]["times"] = [[h, minute] for h in hours]
 
     elif key == "나흐마":
-        data["nahma"] = {"hour": hour, "minute": minute}
-    elif key in ("어비스", "어비스보스"):
-        data["abyss"] = {"hour": hour, "minute": minute, "manual": True, "manualUpdatedAt": now.isoformat()}
+        data["nahma"] = {"hour": hour, "minute": minute, "manualUpdatedAt": now.isoformat()}
     elif key in ("균영", "균열", "균열지대"):
         data["gyunyeol"] = {"times": [[hour, minute]], "manual": True, "manualUpdatedAt": now.isoformat()}
     elif key in ("아티", "아티쟁"):
         data["ati"] = {"times": [[hour, minute]], "manual": True, "manualUpdatedAt": now.isoformat()}
-    elif key in ("필보", "필드보스"):
-        data["fieldboss"] = {"times": [[hour, minute]], "manual": True, "manualUpdatedAt": now.isoformat()}
     else:
         return False
 
@@ -9113,13 +9091,8 @@ def format_nahma_schedule():
     ])
 
 def format_abyss_schedule():
-    weekday_names = ["월", "화", "수", "목", "금", "토", "일"]
-    days = "/".join(weekday_names[int(x)] for x in BOSS_RULES["abyssWeekdays"])
-    return "\n".join([
-        "🐲 어비스 보스",
-        "",
-        f"⏰ {days} {int(BOSS_RULES['abyssHour']):02d}:{int(BOSS_RULES['abyssMinute']):02d}",
-    ])
+    return "\n\n".join(["⚔️ 어비스 일정", format_kaira_schedule(),
+                        format_nahma_schedule(), _format_weekly_content("아티")])
 
 def _date_clock(dt):
     return f"{dt.month}/{dt.day} {dt.strftime('%H:%M')}"
@@ -9144,23 +9117,10 @@ async def format_all_core_bosses():
     now = datetime.now(KST)
     agro = next_agro_from_anchor(None, now)
     kaira_times = _kaira_times()
-    nahma = _next_weekly(
-        BOSS_RULES["nahmaWeekdays"],
-        BOSS_RULES["nahmaHour"],
-        BOSS_RULES["nahmaMinute"],
-        now,
-    )
-    abyss = _next_weekly(
-        BOSS_RULES["abyssWeekdays"],
-        BOSS_RULES["abyssHour"],
-        BOSS_RULES["abyssMinute"],
-        now,
-    )
-
+    nahma = next(dt for dt in _zikel_matching_occurrences("nahma", now) if dt > now)
     rows = [
         ("정령왕 아그로", agro),
         ("수호신장 나흐마", nahma),
-        ("어비스 보스", abyss),
     ]
     if kaira_times:
         rows.insert(1, ("감시자 카이라", _next_daily_times(kaira_times, now)))
@@ -9192,7 +9152,6 @@ def _format_weekly_content(command_name):
     configs = {
         "균열": ("🟠 균열지대", BOSS_RULES["gyunyeolWeekdays"], BOSS_RULES["gyunyeolTimes"]),
         "아티": ("🟣 아티쟁", BOSS_RULES["atiWeekdays"], BOSS_RULES["atiTimes"]),
-        "필드보스": ("🐲 필드보스", BOSS_RULES["fieldBossWeekdays"], BOSS_RULES["fieldBossTimes"]),
     }
     title, weekdays, times = configs[command_name]
     days = "/".join(weekday_names[int(x)] for x in weekdays)
@@ -9203,19 +9162,15 @@ def _format_weekly_content(command_name):
 def _schedule_alert_targets(now):
     """All boss/content schedules that receive 30-minute and 10-minute alerts."""
     kaira_times = _kaira_times()
+    nahma = next((dt for dt in _zikel_matching_occurrences("nahma", now) if dt > now), None)
+    ati = next((dt for dt in _zikel_matching_occurrences("ati", now) if dt > now), None)
     targets = [
         ("boss", "정령왕 아그로", None),
         ("boss", "감시자 카이라", _next_daily_times(kaira_times, now) if kaira_times else None),
-        ("boss", "수호신장 나흐마", _next_weekly(
-            BOSS_RULES["nahmaWeekdays"], BOSS_RULES["nahmaHour"], BOSS_RULES["nahmaMinute"], now
-        )),
-        ("boss", "어비스 보스", _next_weekly(
-            BOSS_RULES["abyssWeekdays"], BOSS_RULES["abyssHour"], BOSS_RULES["abyssMinute"], now
-        )),
+        ("boss", "수호신장 나흐마", nahma),
         ("content", "균열지대", _next_weekly_multi(BOSS_RULES["gyunyeolWeekdays"], BOSS_RULES["gyunyeolTimes"], now)),
-        ("content", "아티쟁", _next_weekly_multi(BOSS_RULES["atiWeekdays"], BOSS_RULES["atiTimes"], now)),
+        ("content", "아티쟁", ati),
         ("content", "아웃랜드", _next_daily_times(OUTLAND_ALERT_TIMES, now)),
-        ("boss", "필드보스", _next_weekly_multi(BOSS_RULES["fieldBossWeekdays"], BOSS_RULES["fieldBossTimes"], now)),
     ]
     return targets
 
@@ -9223,6 +9178,8 @@ def _schedule_alert_targets(now):
 async def _manual_schedule_command(name, clock_text):
     if name == "필보":
         name = "필드보스"
+    if _schedule_key(name) in RETIRED_ABYSS_ALERT_KEYS:
+        return "어비스 필드보스 자동 일정은 종료됐습니다. 확인: !어비스"
     if _schedule_key(name) == "agro":
         return "⚠️ 아그로 시간은 매일 09:00 / 21:00 고정이며 시간 보정을 적용할 수 없습니다."
     parsed = _parse_manual_clock(clock_text)
@@ -9232,7 +9189,7 @@ async def _manual_schedule_command(name, clock_text):
 
     # Maintenance-based schedules must bind to the currently confirmed
     # maintenance source before a manual correction is stored.
-    if name in ("아그로", "어비스", "어비스보스", "균영", "균열", "균열지대", "아티", "아티쟁", "필드보스"):
+    if name in ("아그로", "균영", "균열", "균열지대", "아티", "아티쟁"):
         try:
             await latest_maintenance_anchor()
         except Exception:
@@ -9248,14 +9205,10 @@ async def _manual_schedule_command(name, clock_text):
         return "✅ 카이라 시간 수정 완료\n\n" + format_kaira_schedule()
     if name == "나흐마":
         return "✅ 나흐마 시간 수정 완료\n\n" + format_nahma_schedule()
-    if name in ("어비스", "어비스보스"):
-        return "✅ 어비스 시간 수정 완료\n\n" + format_abyss_schedule()
     if name in ("균영", "균열", "균열지대"):
         return "✅ 균열지대 시간 수정 완료\n\n" + _format_weekly_content("균열")
     if name in ("아티", "아티쟁"):
         return "✅ 아티쟁 시간 수정 완료\n\n" + _format_weekly_content("아티")
-    if name == "필드보스":
-        return "✅ 필드보스 시간 수정 완료\n\n" + _format_weekly_content("필드보스")
     return "⚠️ 지원하지 않는 일정입니다."
 
 async def field_boss_lookup(query=None):
@@ -9287,7 +9240,7 @@ async def field_boss_lookup(query=None):
     if q in ("아웃랜드", "아웃랜드경기"):
         return format_outland_schedule()
     if q == "필드보스":
-        return _format_weekly_content("필드보스")
+        return await format_all_core_bosses()
 
     try:
         cache = await fetch_field_boss_cache()
@@ -9319,6 +9272,254 @@ BOARD_CONFIGS = {
         "view": "update",
     },
 }
+
+def _zikel_matching_for_date(data, day):
+    rows = data.get("zikelMatching") or {}
+    if not isinstance(rows, dict):
+        return ZIKEL_MATCHING_BASELINE
+    key = max((d for d in rows if ZIKEL_MATCHING_BASELINE["effectiveDate"] <= d <= day.isoformat()),
+              default="")
+    return rows.get(key) or ZIKEL_MATCHING_BASELINE
+
+
+def _zikel_matching_revision(row):
+    return row["effectiveDate"] + "|" + row["revisionAt"]
+
+
+def _zikel_matching_clocks(data, day):
+    match = _zikel_matching_for_date(data, day)
+    revision = _parse_kst_iso(match.get("revisionAt"))
+    result = {key: tuple(match[key]) for key in ("ati", "nahma")}
+    for key in result:
+        row = data.get(key) or {}
+        manual_at = _parse_kst_iso(row.get("manualUpdatedAt"))
+        if manual_at is None or revision is None or manual_at <= revision:
+            continue
+        # A correction made before the new matching takes effect belongs to
+        # the previous timetable, even if it was entered after the announcement.
+        if manual_at.date().isoformat() < match["effectiveDate"]:
+            continue
+        try:
+            h, m = row["times"][0] if key == "ati" else (row["hour"], row["minute"])
+            h, m = int(h), int(m)
+            if 0 <= h < 24 and 0 <= m < 60:
+                result[key] = (h, m)
+        except (KeyError, IndexError, TypeError, ValueError):
+            pass
+    return result
+
+
+def _apply_zikel_matching_rules(data, now):
+    clocks = _zikel_matching_clocks(data, now.date())
+    BOSS_RULES["atiTimes"] = [clocks["ati"]]
+    BOSS_RULES["nahmaHour"], BOSS_RULES["nahmaMinute"] = clocks["nahma"]
+
+
+def _zikel_matching_occurrences(key, now):
+    data = _load_boss_schedule_overrides()
+    weekdays = BOSS_RULES["atiWeekdays" if key == "ati" else "nahmaWeekdays"]
+    out = []
+    for delta in range(-8, 10):
+        day = now + timedelta(days=delta)
+        if day.weekday() in weekdays:
+            hour, minute = _zikel_matching_clocks(data, day.date())[key]
+            out.append(day.replace(hour=hour, minute=minute, second=0, microsecond=0))
+    return out
+
+
+def _parse_zikel_matching_clock(value):
+    text = re.sub(r"\s+", "", value)
+    for prefix in ("아티팩트점령전", "수호신장나흐마", "분노한수호신장나흐마"):
+        text = text.removeprefix(prefix)
+    text = re.sub(r"^(?:[\[(])?(?:수|금)(?:요일)?[/,·](?:토|일)(?:요일)?(?:[\])])?", "", text)
+    m = re.fullmatch(r"(오전|오후)?(\d{1,2})(?::(\d{2})|시(?:(\d{1,2})분)?)", text)
+    if not m:
+        return None
+    ampm, hour, colon_m, korean_m = m.groups()
+    hour, minute = int(hour), int(colon_m or korean_m or 0)
+    if ampm:
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if ampm == "오후" else 0)
+    return (hour, minute) if 0 <= hour <= 23 and 0 <= minute <= 59 else None
+
+
+def _parse_zikel_matching_table(html):
+    """Read either a direct server/clock table or group times + Abyss group memberships."""
+    if not isinstance(html, str) or "<table" not in html.lower():
+        return None
+    html = re.sub(r"<(?:s|del|strike)\b[^>]*>.*?</(?:s|del|strike)>", "", html, flags=re.I | re.S)
+    direct, membership = set(), set()
+    by_group = defaultdict(set)
+    end = 0
+    for table in re.finditer(r"<table\b[^>]*>(.*?)</table\s*>", html, re.I | re.S):
+        heading = _clean_maintenance_notice_text(html[end:table.start()])
+        end = table.end()
+        cells = [
+            [_clean_maintenance_notice_text(cell) for cell in
+             re.findall(r"<t[dh]\b[^>]*>(.*?)</t[dh]\s*>", row, re.I | re.S)]
+            for row in re.findall(r"<tr\b[^>]*>(.*?)</tr\s*>", table[1], re.I | re.S)
+        ]
+        if len(cells) < 2:
+            continue
+        headers = [re.sub(r"\s+", "", x) for x in cells[0]]
+        ati_col = next((i for i, x in enumerate(headers) if "아티팩트" in x and "점령" in x), None)
+        nahma_col = next((i for i, x in enumerate(headers) if "나흐마" in x), None)
+        server_cols = [i for i, x in enumerate(headers) if
+                       ("서부" in x or "동부" in x or x in ("서버", "서버명"))]
+        group_col = next((i for i, x in enumerate(headers) if x == "그룹"), None)
+        if ati_col is not None and nahma_col is not None:
+            for row in cells[1:]:
+                if len(row) <= max(ati_col, nahma_col):
+                    continue
+                if server_cols:
+                    if not any(i < len(row) and row[i] == "지켈" for i in server_cols):
+                        continue
+                    # Publisher uses both colspan and empty spacer cells.
+                    # If the weekday labels exist, use them over physical indices.
+                    def day_cell(first, second, index):
+                        return next((x for x in row if re.match(
+                            rf"^\s*{first}(?:요일)?\s*[/,·]\s*{second}", x)), row[index])
+                    ati = _parse_zikel_matching_clock(day_cell("수", "토", ati_col))
+                    nahma = _parse_zikel_matching_clock(day_cell("금", "일", nahma_col))
+                    if ati and nahma:
+                        direct.add((ati, nahma))
+                elif group_col is not None and group_col < len(row):
+                    group = re.fullmatch(r"\s*([A-Z]|\d{1,2})\s*(?:그룹)?\s*", row[group_col])
+                    ati, nahma = (_parse_zikel_matching_clock(row[i]) for i in (ati_col, nahma_col))
+                    if group and ati and nahma:
+                        by_group[group[1]].add((ati, nahma))
+        elif any("서부" in x for x in headers) and any("동부" in x for x in headers):
+            group = re.search(r"(?m)^[^\w\n]*([A-Z]|\d{1,2})\s*그룹\s*$", heading)
+            if group and any(any(i < len(row) and row[i] == "지켈" for i in server_cols)
+                             for row in cells[1:]):
+                membership.add(group[1])
+
+    if len(membership) == 1:
+        direct |= by_group.get(next(iter(membership)), set())
+    elif len(membership) > 1:
+        return None
+    return next(iter(direct)) if len(direct) == 1 else None
+
+
+def _zikel_matching_effective_day(board, title, html, posted):
+    text = _clean_maintenance_notice_text(html)
+    if board == "업데이트" and not re.search(r"서버\s*(?:리\s*)?매칭", text):
+        return None
+    dated = re.findall(r"(?:신규\s*)?매칭\s*(?:시작일|적용일)\s*[:：]\s*"
+                       r"(20\d{2}|\d{2})[./-]\s*(\d{1,2})[./-]\s*(\d{1,2})", text)
+    days = set()
+    for year, month, day in dated:
+        try:
+            days.add(datetime(int(year) + (2000 if len(year) == 2 else 0), int(month), int(day)).date())
+        except ValueError:
+            return None
+    if not days and board == "업데이트":
+        m = re.search(r"(?<!\d)(\d{1,2})[./](\d{1,2})\s*(?:\([^)]{1,5}\))?\s*업데이트", title)
+        if m:
+            for year in (posted.year - 1, posted.year, posted.year + 1):
+                try:
+                    day = datetime(year, int(m[1]), int(m[2])).date()
+                    if -1 <= (day - posted.date()).days <= 14:
+                        days.add(day)
+                except ValueError:
+                    continue
+    if len(days) != 1:
+        return None
+    day = next(iter(days))
+    if -1 <= (day - posted.date()).days <= 14 and day.isoformat() >= ZIKEL_MATCHING_BASELINE["effectiveDate"]:
+        return day
+    return None
+
+
+async def _read_zikel_matching_post(board, row, now):
+    metadata = json.loads(row["rawText"])
+    doc_id = str(metadata.get("id") or "")
+    if not re.fullmatch(r"[a-fA-F0-9]{24}", doc_id):
+        return None
+    posted = _parse_kst_iso(row.get("postedAt"))
+    if posted is None or not timedelta(0) <= now - posted <= timedelta(days=35):
+        return None
+    alias = BOARD_CONFIGS[board]["alias"]
+    client = await get_http_client()
+    response = await client.get(f"{COMMUNITY_API}/{alias}/article/{doc_id}",
+                                headers=PLAYNC_HEADERS, timeout=7.0)
+    response.raise_for_status()
+    article = response.json().get("article") or {}
+    detail_meta = article.get("contentMeta") or {}
+    if (
+        str((detail_meta.get("snow") or {}).get("contentId") or "") != str(row["id"])
+        or (article.get("categoryBoard") or {}).get("boardAlias") != alias
+        or (detail_meta.get("writer") or {}).get("admin") is not True
+    ):
+        return None
+    html = (article.get("content") or {}).get("content")
+    clocks = _parse_zikel_matching_table(html)
+    if not clocks:
+        return None
+    day = _zikel_matching_effective_day(board, row["title"], html, posted)
+    official_stamp = ((detail_meta.get("timestamps") or {}).get("updatedAt")
+                      or (metadata.get("timestamps") or {}).get("updatedAt"))
+    revision = _parse_kst_iso(official_stamp) or posted
+    if day is None or not posted <= revision <= now:
+        return None
+    ati, nahma = clocks
+    return {"effectiveDate": day.isoformat(), "revisionAt": revision.isoformat(),
+            "sourceId": row["id"], "sourceTitle": row["title"], "board": board,
+            "ati": list(ati), "nahma": list(nahma)}
+
+
+def _save_zikel_matching(candidates, now):
+    if not candidates:
+        return
+    data = _load_boss_schedule_overrides()
+    rows = dict(data.get("zikelMatching") or {})
+    changed = False
+    for match in sorted(candidates, key=lambda x: _parse_kst_iso(x["revisionAt"])):
+        effective = match["effectiveDate"]
+        previous = rows.get(effective)
+        if previous is None and effective == ZIKEL_MATCHING_BASELINE["effectiveDate"]:
+            previous = ZIKEL_MATCHING_BASELINE
+        if previous and _parse_kst_iso(match["revisionAt"]) <= _parse_kst_iso(previous["revisionAt"]):
+            continue
+        rows[effective] = match
+        changed = True
+    if changed:
+        data["zikelMatching"] = {key: rows[key] for key in sorted(rows)[-8:]}
+        _save_boss_schedule_overrides(data)
+        _apply_zikel_matching_rules(data, now)
+
+
+_zikel_matching_refresh_state = {"last": None, "task": None}
+
+
+def _kick_zikel_matching_refresh():
+    state = _zikel_matching_refresh_state
+    now = time.monotonic()
+    if state["task"] and not state["task"].done():
+        return
+    if state["last"] is not None and now - state["last"] < 300:
+        return
+    state["last"] = now
+    state["task"] = asyncio.create_task(_refresh_zikel_matching())
+
+
+async def _refresh_zikel_matching():
+    async def scan(board):
+        rows = await asyncio.wait_for(fetch_board_latest(board, limit=10), timeout=12.0)
+        candidates = [
+            row for row in rows
+            if (re.search(r"서버\s*매칭", row["title"]) if board == "CM"
+                else re.search(r"업데이트\s*(?:노트|안내|내용)", row["title"]))
+        ][:3]
+        results = await asyncio.gather(*(_read_zikel_matching_post(board, row, now)
+                                         for row in candidates), return_exceptions=True)
+        return [row for row in results if isinstance(row, dict)]
+
+    now = datetime.now(KST)
+    results = await asyncio.gather(scan("CM"), scan("업데이트"), return_exceptions=True)
+    candidates = [row for rows in results if isinstance(rows, list) for row in rows]
+    _save_zikel_matching(candidates, now)
 
 def _parse_board_post_datetime(value):
     """Best-effort PlayNC post timestamp parser used for pinned-post ordering."""
@@ -9672,7 +9873,7 @@ async def board_lookup(command: str):
 # =========================================================
 # Tablet PWA launcher
 # =========================================================
-PWA_APP_VERSION = "V25 KAIRA SCHEDULE FIX"
+PWA_APP_VERSION = "V27 ZIKEL MATCHING"
 PWA_HOME_HTML = r"""<!doctype html>
 <html lang="ko">
 <head>
@@ -9815,11 +10016,9 @@ h1{font-size:24px;margin:0}.sub{font-size:13px;color:var(--muted);margin-top:4px
             <label class="checkchip"><input data-schedule="agro" type="checkbox" checked>아그로</label>
             <label class="checkchip"><input data-schedule="kaira" type="checkbox" checked>카이라</label>
             <label class="checkchip"><input data-schedule="nahma" type="checkbox" checked>나흐마</label>
-            <label class="checkchip"><input data-schedule="abyss" type="checkbox" checked>어비스</label>
             <label class="checkchip"><input data-schedule="gyunyeol" type="checkbox" checked>균열</label>
             <label class="checkchip"><input data-schedule="ati" type="checkbox" checked>아티</label>
             <label class="checkchip"><input data-schedule="outland" type="checkbox" checked>아웃랜드</label>
-            <label class="checkchip"><input data-schedule="fieldboss" type="checkbox" checked>필드보스</label>
           </div>
           <div class="settinglabel">소식 / 변경</div>
           <div class="checkgrid">
@@ -9841,11 +10040,9 @@ h1{font-size:24px;margin:0}.sub{font-size:13px;color:var(--muted);margin-top:4px
             <label class="checkchip"><input data-favboss="agro" type="checkbox">아그로</label>
             <label class="checkchip"><input data-favboss="kaira" type="checkbox">카이라</label>
             <label class="checkchip"><input data-favboss="nahma" type="checkbox">나흐마</label>
-            <label class="checkchip"><input data-favboss="abyss" type="checkbox">어비스</label>
             <label class="checkchip"><input data-favboss="gyunyeol" type="checkbox">균열</label>
             <label class="checkchip"><input data-favboss="ati" type="checkbox">아티</label>
             <label class="checkchip"><input data-favboss="outland" type="checkbox">아웃랜드</label>
-            <label class="checkchip"><input data-favboss="fieldboss" type="checkbox">필드보스</label>
           </div>
           <button id="saveFavBoss" class="saveprefs">즐겨찾기 저장</button>
           <div class="nextline">선택한 일정 중 가장 가까운 일정이 홈에서 초 단위로 표시됩니다.</div>
@@ -9918,11 +10115,9 @@ const BOSS_META={
   agro:{name:'정령왕 아그로',short:'아그로',cmd:'아그로'},
   kaira:{name:'감시자 카이라',short:'카이라',cmd:'카이라'},
   nahma:{name:'수호신장 나흐마',short:'나흐마',cmd:'나흐마'},
-  abyss:{name:'어비스 보스',short:'어비스',cmd:'어비스'},
   gyunyeol:{name:'균열지대',short:'균열',cmd:'균열'},
   ati:{name:'아티쟁',short:'아티',cmd:'아티'},
-  outland:{name:'아웃랜드',short:'아웃랜드',cmd:'아웃랜드'},
-  fieldboss:{name:'필드보스',short:'필드보스',cmd:'필보'}
+  outland:{name:'아웃랜드',short:'아웃랜드',cmd:'아웃랜드'}
 };
 let latestNextItems=[];
 let dashNextTargetIso='';
@@ -10346,7 +10541,7 @@ self.addEventListener('notificationclick',event=>{
 
 @app.get("/api/app/version")
 async def pwa_app_version():
-    return {"ok": True, "version": PWA_APP_VERSION, "build": "2026-11-25-kaira-schedule-fix"}
+    return {"ok": True, "version": PWA_APP_VERSION, "build": "2026-12-27-zikel-matching"}
 
 
 @app.get("/manifest.webmanifest")
@@ -10381,7 +10576,7 @@ async def root():
 async def api_status():
     return {
         "ok": True,
-        "service": "AION2 Server v25 Kaira Schedule Fix + Tablet PWA",
+        "service": "AION2 Server v27 Zikel Matching + Tablet PWA",
         "server": "전 서버 캐릭터 검색 / 지켈 필드보스",
         "character": "Own DB + NotMeter refresh",
         "fieldBoss": "NotMeter public cache",
@@ -10439,6 +10634,7 @@ async def _refresh_openchat_alert_sources():
 def _kick_openchat_alert_source_refresh():
     """Refresh every minute during maintenance, otherwise every 5 minutes."""
     try:
+        _kick_zikel_matching_refresh()
         task = _openchat_alert_source_refresh.get("task")
         if task is not None and not task.done():
             return
@@ -10894,7 +11090,7 @@ async def openchat_schedule_snapshot(room: str = "YUNBOT", room_alias: str = "�
     now = datetime.now(KST)
     _kick_openchat_alert_source_refresh()
     try:
-        _apply_manual_schedule_overrides()
+        _apply_manual_schedule_overrides(now)
     except Exception:
         pass
 
@@ -10923,20 +11119,7 @@ async def openchat_schedule_snapshot(room: str = "YUNBOT", room_alias: str = "�
 
     schedules.append(_yunbot_v8_pack_schedule(
         "nahma", "수호신장 나흐마", "boss",
-        _yunbot_v8_weekly_occurrences(
-            BOSS_RULES.get("nahmaWeekdays") or [],
-            [(BOSS_RULES.get("nahmaHour", 0), BOSS_RULES.get("nahmaMinute", 0))],
-            now,
-        ),
-    ))
-
-    schedules.append(_yunbot_v8_pack_schedule(
-        "abyss", "어비스 보스", "boss",
-        _yunbot_v8_weekly_occurrences(
-            BOSS_RULES.get("abyssWeekdays") or [],
-            [(BOSS_RULES.get("abyssHour", 0), BOSS_RULES.get("abyssMinute", 0))],
-            now,
-        ),
+        _zikel_matching_occurrences("nahma", now),
     ))
 
     schedules.append(_yunbot_v8_pack_schedule(
@@ -10950,11 +11133,7 @@ async def openchat_schedule_snapshot(room: str = "YUNBOT", room_alias: str = "�
 
     schedules.append(_yunbot_v8_pack_schedule(
         "ati", "아티쟁", "content",
-        _yunbot_v8_weekly_occurrences(
-            BOSS_RULES.get("atiWeekdays") or [],
-            BOSS_RULES.get("atiTimes") or [],
-            now,
-        ),
+        _zikel_matching_occurrences("ati", now),
     ))
 
     schedules.append(_yunbot_v8_pack_schedule(
@@ -10962,14 +11141,10 @@ async def openchat_schedule_snapshot(room: str = "YUNBOT", room_alias: str = "�
         _yunbot_v8_daily_occurrences(OUTLAND_ALERT_TIMES, now),
     ))
 
-    schedules.append(_yunbot_v8_pack_schedule(
-        "fieldboss", "필드보스", "boss",
-        _yunbot_v8_weekly_occurrences(
-            BOSS_RULES.get("fieldBossWeekdays") or [],
-            BOSS_RULES.get("fieldBossTimes") or [],
-            now,
-        ),
-    ))
+    matching = _zikel_matching_for_date(_load_boss_schedule_overrides(), now.date())
+    for schedule in schedules:
+        if schedule["key"] in ("ati", "nahma"):
+            schedule["matchingRevision"] = _zikel_matching_revision(matching)
 
     maintenance_runtime = _maintenance_runtime_snapshot(now=now, persist_transition=True)
     maintenance_start = maintenance_runtime.get("start")
@@ -11619,11 +11794,9 @@ PWA_SCHEDULE_NAMES = {
     "agro": "정령왕 아그로",
     "kaira": "감시자 카이라",
     "nahma": "수호신장 나흐마",
-    "abyss": "어비스 보스",
     "gyunyeol": "균열지대",
     "ati": "아티쟁",
     "outland": "아웃랜드",
-    "fieldboss": "필드보스",
 }
 
 def _default_pwa_alert_settings():
@@ -11671,6 +11844,8 @@ def _pwa_item_enabled(item, settings=None):
     if typ in ("boss", "content"):
         name = str(item.get("boss") or item.get("content") or "")
         key = _schedule_key(name)
+        if key in RETIRED_ABYSS_ALERT_KEYS:
+            return False
         return bool((settings.get("schedule") or {}).get(key, True)) if key else True
     return True
 
@@ -12024,6 +12199,7 @@ async def pwa_push_settings_set(request: Request):
 @app.get("/api/push/next")
 async def pwa_push_next():
     now = datetime.now(KST)
+    _kick_zikel_matching_refresh()
     try:
         await latest_maintenance_anchor()
     except Exception:
@@ -12243,6 +12419,7 @@ async def _pwa_push_background_loop():
     await asyncio.sleep(20)
     while True:
         try:
+            _kick_zikel_matching_refresh()
             if _pwa_push_configured() and _load_pwa_push_subscriptions():
                 await _run_pwa_push_alert_check(source="background")
         except Exception as e:
@@ -13492,7 +13669,7 @@ async def openchat(msg: str = "", room: str = "", room_alias: str = ""):
 
     if body == "알림기본":
         _set_openchat_alert_enabled(True, room)
-        for _name in ("아그로", "카이라", "나흐마", "어비스", "균열", "아티", "필드보스"):
+        for _name in ("아그로", "카이라", "나흐마", "균열", "아티"):
             _set_schedule_alert_leads(_name, [30, 10], room)
         return PlainTextResponse(
             f"✅ [{display_room or '현재 방'}] 알림 기본값 적용\n모든 일정: 30분 전 + 10분 전\n점검 아그로 변경: 자동",
